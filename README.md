@@ -5,6 +5,10 @@ com o iOS 27.3.1 portado de [x86sim/iDroid](https://github.com/x86sim/iDroid). S
 
 **Estado: experimental.** Esta base 0.14.0 ainda não foi testada em aparelho.
 
+## Baixar APK de teste
+[Vidro27.apk](https://github.com/Davixc220/vidro27/releases/download/vidro27-test-2026-12-31/Vidro27.apk).
+Esta versão usa uma chave de assinatura temporária; desinstale-a antes de instalar outra compilação.
+
 ## Compilar
 1. Em Settings → Secrets → Actions, crie `KEYSTORE_B64` (`base64 -w0 vidro27.jks`) e `KEY_PASS`.
 2. Actions → APK → Run workflow. Baixe o artefato `Vidro27`.
