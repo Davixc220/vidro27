@@ -10,6 +10,7 @@ com o iOS 27.3.1 portado de [x86sim/iDroid](https://github.com/x86sim/iDroid). S
 2. Actions → APK → Run workflow. Baixe o artefato `Vidro27`.
 
 Sem os segredos, o APK é assinado com uma chave temporária e não instala por cima de outra versão.
+Para compilar localmente em Ubuntu 24.04, instale o Android SDK (com `ANDROID_HOME` definido), Go, Java e Python 3 e execute `./build.sh`.
 
 ## Requisitos
 arm64, 6 GB de RAM (8 GB recomendado), 50 GB livres, Android 11+ e GPU compatível.
