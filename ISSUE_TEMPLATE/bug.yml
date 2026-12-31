@@ -1,0 +1,8 @@
+name: Relatar um problema
+description: Algo não funciona no Vidro 27
+labels: [bug]
+body:
+  - {type: input, id: device, attributes: {label: Aparelho e Android, placeholder: "Galaxy M53 5G, Android 16"}, validations: {required: true}}
+  - {type: input, id: version, attributes: {label: Versão do Vidro 27}, validations: {required: true}}
+  - {type: textarea, id: what, attributes: {label: O que aconteceu e como repetir}, validations: {required: true}}
+  - {type: textarea, id: logs, attributes: {label: ZIP de logs, description: Remova dados pessoais antes de anexar.}}
