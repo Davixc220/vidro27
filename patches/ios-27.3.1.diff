@@ -1,0 +1,243 @@
+diff --git a/kernel/avc.h b/kernel/avc.h
+index 1640a1eb..674831f5 100644
+--- a/kernel/avc.h
++++ b/kernel/avc.h
+@@ -82,6 +82,7 @@ struct Target {
+ // Never assume the same entry points or decoder ABI on another release or device.
+ inline constexpr Target kTargets[] = {
+     {false, 0x8f9fb4f80a791a26ull, 0x18e93db08, 0x18046058c, 0x245fc5234, 0x246181c98, 0},
++    {false, 0x6ae7e7f6b6c11032ull, 0x18ebc0b08, 0x18046058c, 0x24b034234, 0x24b1f0c98, 0}, // iOS 27.3.1 (24C101)
+     {true, 0x26908b8edcb12448ull, 0x196e24f9c, 0x180461bcc, 0, 0, 0x196c23444},
+ };
+ 
+diff --git a/tools/fwprep/cache.go b/tools/fwprep/cache.go
+index a88eee6c..458aef51 100644
+--- a/tools/fwprep/cache.go
++++ b/tools/fwprep/cache.go
+@@ -1052,6 +1052,10 @@ func selectCodePatches(dir string) {
+ 			}
+ 		}
+ 	}
++	// 27.3.1 (and any cache without a list) keeps its code: the GPU draws it, as Apple TV's.
++	if _, ok := patchesByCache[id]; !ok && id != phoneCacheUUID && id != padCacheUUID {
++		activePatches = nil
++	}
+ 	if p, ok := patchesByCache[id]; ok {
+ 		activePatches = p
+ 		if id == macCacheUUID {
+diff --git a/tools/fwprep/cache_test.go b/tools/fwprep/cache_test.go
+index fbb29f00..bde9a590 100644
+--- a/tools/fwprep/cache_test.go
++++ b/tools/fwprep/cache_test.go
+@@ -614,7 +614,8 @@ func TestApplyCodePatches(t *testing.T) {
+ }
+ 
+ // The list is an iPad's too, and fails on code it was not made for, so a patch known for the
+-// iPhone's cache alone is left out of every other, and where the cache cannot be told.
++// iPhone's cache alone is left out of every other, and where the cache cannot be told. A cache
++// no list was made for gets none.
+ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
+ 	old, active := codePatches, activePatches
+ 	defer func() { codePatches, activePatches = old, active }()
+@@ -634,7 +635,7 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
+ 		want int
+ 	}{
+ 		{"iPhone", header(phoneCacheUUID), 2},
+-		{"another", header(strings.Repeat("ab", 16)), 1},
++		{"another", header(strings.Repeat("ab", 16)), 0},
+ 		{"truncated", header(phoneCacheUUID)[:0x60], 1},
+ 		{"missing", nil, 1},
+ 	} {
+@@ -645,7 +646,7 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
+ 			}
+ 		}
+ 		selectCodePatches(dir)
+-		if len(activePatches) != c.want || activePatches[0].addr != 0x1000 {
++		if len(activePatches) != c.want || c.want > 0 && activePatches[0].addr != 0x1000 {
+ 			t.Errorf("%s: patches %v, want %d", c.name, activePatches, c.want)
+ 		}
+ 	}
+diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
+index 3c7959c9..7b2dbc4b 100644
+--- a/tools/fwprep/data.go
++++ b/tools/fwprep/data.go
+@@ -183,6 +183,11 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
+ const (
+ 	deepFramebufferKey = "CAEnableDeepFramebuffer"
+ 	arkitPlaneMLKey    = "com.apple.arkit.planeEstimation.mlOnANEDevices"
++	// FrontBoard's time for an app's first scene and to resume, times this (x86sim uses 5 on slow hosts):
++	// a slow phone otherwise kills apps at their first launch (0x8badf00d).
++	launchScaleKey = "FBLaunchWatchdogScale"
++	resumeScaleKey = "FBLaunchWatchdogResumeScale"
++	launchScale    = 3
+ )
+ 
+ var (
+@@ -228,7 +233,7 @@ func seedManagedCoreAnimationPrefs(root string) error {
+ //     managed preferences file.
+ func seedManagedGlobalPrefs(root string, watch bool) error {
+ 	path := filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist")
+-	want := map[string]any{deepFramebufferKey: false}
++	want := map[string]any{deepFramebufferKey: false, launchScaleKey: launchScale, resumeScaleKey: launchScale}
+ 	if !watch {
+ 		want[arkitPlaneMLKey] = false
+ 	}
+diff --git a/tools/fwprep/identity.go b/tools/fwprep/identity.go
+index bc6532e6..0d8d27cd 100644
+--- a/tools/fwprep/identity.go
++++ b/tools/fwprep/identity.go
+@@ -18,6 +18,9 @@ const identityFile = "identity"
+ 
+ const phoneModel = "iPhone14,7"
+ 
++// The iPhone build ikernel answers as without the file (kernel/identity.h).
++const phoneBuild = "24B156"
++
+ // The built-in panels, in pixels and pixels an inch, by model (Apple's published sizes).
+ var panels = map[string][3]int{
+ 	// Monocular guest display, not the resolution of either physical panel.
+@@ -38,7 +41,17 @@ func writeIdentity(dir string, dt *dtNode) error {
+ 	path := filepath.Join(dir, identityFile)
+ 	m, _ := dt.prop("model")
+ 	model := cstr(m)
+-	if model == "" || model == phoneModel {
++	var sv struct {
++		ProductVersion      string
++		ProductBuildVersion string
++	}
++	root := filepath.Join(dir, "../../../..")
++	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
++		if _, err := plist.Unmarshal(b, &sv); err != nil {
++			return err
++		}
++	}
++	if model == "" || model == phoneModel && (sv.ProductBuildVersion == "" || sv.ProductBuildVersion == phoneBuild) {
+ 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+ 			return err
+ 		}
+@@ -61,15 +74,8 @@ func writeIdentity(dir string, dt *dtNode) error {
+ 	if strings.HasPrefix(model, "iPad") {
+ 		lines = append(lines, "hostname=iPad")
+ 	}
+-	var sv struct {
+-		ProductVersion      string
+-		ProductBuildVersion string
+-	}
+-	root := filepath.Join(dir, "../../../..")
+-	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
+-		if _, err := plist.Unmarshal(b, &sv); err == nil {
+-			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
+-		}
++	if sv.ProductBuildVersion != "" {
++		lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
+ 	}
+ 	if p, ok := panels[model]; ok {
+ 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
+diff --git a/tools/fwprep/install.go b/tools/fwprep/install.go
+index 06ee34bf..97f6478a 100644
+--- a/tools/fwprep/install.go
++++ b/tools/fwprep/install.go
+@@ -70,7 +70,8 @@ var firmwares = map[string]firmwareSet{
+ 		ipswSize: 13021336589, systemImage: "141-17569-169.dmg.aea", systemSize: 12348030976,
+ 		deviceTree: "DeviceTree.n301ap.im4p", deviceTreeSize: 47079,
+ 	},
+-	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, "", 0},
++	// iOS 27.3.1 (24C101); image names and sizes as x86sim/iDroid lists them.
++	phoneDevice: {11565832408, "141-80802-107.dmg.aea", 8455716864, "141-81792-113.dmg.aea", 2483027968, "141-82350-115.dmg", appCryptexSize, deviceTree, deviceTreeSize, "", 0},
+ 	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
+ 	// MacBook Air (M1): macOS 27.2.1 (26B131).
+ 	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
+diff --git a/tools/fwprep/ios2731_test.go b/tools/fwprep/ios2731_test.go
+new file mode 100644
+index 00000000..deedc957
+--- /dev/null
++++ b/tools/fwprep/ios2731_test.go
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/blacktop/go-plist"
++)
++
++func TestIOS2731PhoneFirmware(t *testing.T) {
++	fw := firmwares[phoneDevice]
++	want := []ipswMember{
++		{"Firmware/all_flash/DeviceTree.d27ap.im4p", 51568, false},
++		{"141-82350-115.dmg", appCryptexSize, false},
++		{"141-81792-113.dmg.aea", 2483027968, true},
++		{"141-80802-107.dmg.aea", 8455716864, true},
++	}
++	if fw.ipswSize != 11565832408 || !reflect.DeepEqual(fw.members(), want) {
++		t.Fatalf("iPhone firmware: size %d members %+v", fw.ipswSize, fw.members())
++	}
++}
++
++func TestIOS2731PhoneIdentity(t *testing.T) {
++	for _, c := range []struct{ version, build string }{{"27.3.1", "24C101"}, {"27.2.1", "24B156"}} {
++		root := t.TempDir()
++		dir := filepath.Join(root, registryDir)
++		cs := filepath.Join(root, "System/Library/CoreServices")
++		for _, d := range []string{dir, cs} {
++			if err := os.MkdirAll(d, 0o755); err != nil {
++				t.Fatal(err)
++			}
++		}
++		b, err := plist.Marshal(map[string]any{"ProductVersion": c.version, "ProductBuildVersion": c.build}, plist.XMLFormat)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(filepath.Join(cs, "SystemVersion.plist"), b, 0o644); err != nil {
++			t.Fatal(err)
++		}
++		dt := identityTree(map[string]string{"model": phoneModel, "compatible": "D27AP", "target-type": "D27"})
++		if err := writeIdentity(dir, dt); err != nil {
++			t.Fatal(err)
++		}
++		got, err := os.ReadFile(filepath.Join(dir, identityFile))
++		if c.build == phoneBuild {
++			if !os.IsNotExist(err) {
++				t.Errorf("%s: identity file written for the known build: %q", c.build, got)
++			}
++			continue
++		}
++		if err != nil {
++			t.Fatal(err)
++		}
++		for _, line := range []string{"machine=iPhone14,7", "board=D27AP", "os_version=27.3.1", "os_build=24C101"} {
++			if !strings.Contains(string(got), line+"\n") {
++				t.Errorf("identity %q lacks %q", got, line)
++			}
++		}
++		if strings.Contains(string(got), "hostname=") || strings.Contains(string(got), "panel_") {
++			t.Errorf("a phone's identity must not change its name or panel: %q", got)
++		}
++	}
++}
++
++func TestIOS2731LaunchWatchdog(t *testing.T) {
++	root := t.TempDir()
++	if err := seedManagedGlobalPrefs(root, false); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := os.ReadFile(filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	prefs := map[string]any{}
++	if _, err := plist.Unmarshal(raw, &prefs); err != nil {
++		t.Fatal(err)
++	}
++	for _, k := range []string{launchScaleKey, resumeScaleKey} {
++		if v, ok := prefs[k].(uint64); !ok || v != launchScale {
++			t.Errorf("%s = %#v", k, prefs[k])
++		}
++	}
++}
